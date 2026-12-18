@@ -1,0 +1,19 @@
+{
+  "name": "SeizeGuard",
+  "short_name": "SeizeGuard",
+  "description": "Seizure safety monitoring, Care Circles, and emergency SOS coordination.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FAF6F0",
+  "theme_color": "#FAF6F0",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
+
