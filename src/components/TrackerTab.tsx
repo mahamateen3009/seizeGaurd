@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ClipboardPlus,
   Clock,
+  FileDown,
   Loader2,
   Plus,
   RefreshCw,
@@ -19,6 +20,7 @@ import type {
   CircleMemberPublicProfile,
   SeizureLog,
 } from '../types/database';
+import { exportDoctorReportPdf } from '../utils/exportReport';
 import { ManualSeizureLogModal } from './ManualSeizureLogModal';
 
 interface TrackerTabProps {
@@ -227,6 +229,27 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
     return logs;
   }, [logs, filterMode]);
 
+  const handleDownloadDoctorReport = useCallback(() => {
+    if (logs.length === 0) return;
+    const patientName =
+      profile?.full_name?.trim() ||
+      (typeof user?.user_metadata?.full_name === 'string'
+        ? user.user_metadata.full_name
+        : '') ||
+      user?.email?.split('@')[0] ||
+      'SeizeGuard Member';
+
+    const ok = exportDoctorReportPdf({
+      patientName,
+      logs,
+      memberNames,
+      circleNames: circleNameMap,
+    });
+    if (ok) {
+      showToast('Doctor report PDF downloaded');
+    }
+  }, [logs, profile?.full_name, user, memberNames, circleNameMap, showToast]);
+
   return (
     <div className="space-y-4 text-[#2E211B]">
       {/* Local Toast fallback if parent doesn't supply one */}
@@ -266,14 +289,32 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setModalOpen(true)}
-          className="w-full py-3.5 px-4 rounded-2xl bg-[#8C583A] hover:bg-[#73462C] active:scale-[0.99] text-[#FFFDF9] text-sm font-bold transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          + Log Seizure Manually
-        </button>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setModalOpen(true)}
+            className="w-full py-3.5 px-4 rounded-2xl bg-[#8C583A] hover:bg-[#73462C] active:scale-[0.99] text-[#FFFDF9] text-sm font-bold transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            + Log Seizure Manually
+          </button>
+
+          <button
+            type="button"
+            disabled={loading || logs.length === 0}
+            onClick={handleDownloadDoctorReport}
+            className="w-full py-3.5 px-4 rounded-2xl bg-[#EFE6D8] hover:bg-[#E5D7C3] disabled:opacity-55 disabled:cursor-not-allowed border border-[#D6C3AC] text-[#2E211B] text-sm font-bold transition-all flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <FileDown className="w-4 h-4 text-[#8C583A]" />
+            Download Doctor Report (PDF)
+          </button>
+        </div>
+
+        {!loading && logs.length === 0 && (
+          <p className="text-[11px] text-[#665044] text-center">
+            Record or log at least one seizure episode to generate a printable Doctor Report.
+          </p>
+        )}
 
         {/* Stats Summary Grid */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">

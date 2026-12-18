@@ -13,7 +13,7 @@ import { AccountModal } from './components/AccountModal';
 import { AuthScreen } from './components/AuthScreen';
 import { CircleTab } from './components/CircleTab';
 import { GuardTab } from './components/GuardTab';
-import { PlaceholderTab } from './components/PlaceholderTab';
+import { ReportTab } from './components/ReportTab';
 import { TrackerTab } from './components/TrackerTab';
 import { AuthProvider, useAuth } from './hooks/useAuth';
 import { useGeolocation } from './hooks/useGeolocation';
@@ -142,19 +142,7 @@ function SeizeGuardShell() {
 
         {activeTab === 'tracker' && <TrackerTab onShowToast={showToast} />}
 
-        {activeTab === 'report' && (
-          <PlaceholderTab
-            title="Clinician Summary Report"
-            subtitle="Report Tab • Coming Next"
-            description="Generate clean seizure frequency and duration summaries ready to share with your neurologist or care team."
-            icon={FileText}
-            highlights={[
-              'Frequency, duration, and time-of-day trends from seizure logs',
-              'Printable / shareable neurologist visit summary',
-              'Exportable event history scoped to your Care Circle',
-            ]}
-          />
-        )}
+        {activeTab === 'report' && <ReportTab onShowToast={showToast} />}
       </main>
 
       {/* Mobile-First Bottom Tab Navigation */}

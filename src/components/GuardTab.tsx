@@ -6,6 +6,7 @@ import {
   BellOff,
   CheckCircle2,
   ClipboardPlus,
+  FileDown,
   Hand,
   HeartHandshake,
   Loader2,
@@ -30,8 +31,10 @@ import { supabase } from '../lib/supabase';
 import type {
   CareCircle,
   CircleMemberPublicProfile,
+  SeizureLog,
   SosEvent,
 } from '../types/database';
+import { exportDoctorReportPdf } from '../utils/exportReport';
 import { CaregiverAlertsPanel, type EnrichedSosEvent } from './CaregiverAlertsPanel';
 import { FirstAidModal } from './FirstAidModal';
 import { GuardCountdownModal, type CountdownReason } from './GuardCountdownModal';
@@ -110,8 +113,9 @@ export function GuardTab({
     text: string;
   } | null>(null);
 
-  // Caregiver live alerts
+  // Caregiver live alerts & logs for Doctor Report export
   const [sosEvents, setSosEvents] = useState<SosEvent[]>([]);
+  const [seizureLogs, setSeizureLogs] = useState<SeizureLog[]>([]);
   const [loadingAlerts, setLoadingAlerts] = useState(true);
   const [updatingEventId, setUpdatingEventId] = useState<string | null>(null);
 
@@ -178,14 +182,25 @@ export function GuardTab({
         );
       }
 
-      const { data: eventRows, error: eventErr } = await supabase
-        .from('sos_events')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(25);
+      const [{ data: eventRows, error: eventErr }, { data: logRows, error: logErr }] =
+        await Promise.all([
+          supabase
+            .from('sos_events')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .limit(40),
+          supabase
+            .from('seizure_logs')
+            .select('*')
+            .order('occurred_at', { ascending: false })
+            .limit(50),
+        ]);
 
       if (!eventErr && eventRows) {
         setSosEvents(eventRows as SosEvent[]);
+      }
+      if (!logErr && logRows) {
+        setSeizureLogs(logRows as SeizureLog[]);
       }
     } finally {
       setLoadingAlerts(false);
@@ -358,6 +373,7 @@ export function GuardTab({
               ? `Emergency alert sent to ${targetCircleNames.join(', ')} and logged.`
               : 'Episode logged to your Seizure Tracker. Join a Care Circle to notify caregivers.',
         });
+        void loadCirclesAndAlerts();
       } finally {
         setSendingSos(false);
       }
@@ -713,12 +729,15 @@ export function GuardTab({
     }
   }
 
-  const enrichedEvents: EnrichedSosEvent[] = useMemo(() => {
-    const circleNameMap: Record<string, string> = {};
+  const circleNameMap = useMemo(() => {
+    const map: Record<string, string> = {};
     for (const c of circles) {
-      circleNameMap[c.id] = c.name;
+      map[c.id] = c.name;
     }
+    return map;
+  }, [circles]);
 
+  const enrichedEvents: EnrichedSosEvent[] = useMemo(() => {
     return sosEvents.map((ev) => ({
       ...ev,
       triggeredByName: memberNames[ev.triggered_by] ?? 'Care Circle Member',
@@ -727,7 +746,40 @@ export function GuardTab({
         : null,
       circleName: circleNameMap[ev.circle_id] ?? 'Care Circle',
     }));
-  }, [sosEvents, circles, memberNames]);
+  }, [sosEvents, circleNameMap, memberNames]);
+
+  const hasReportData = seizureLogs.length > 0 || sosEvents.length > 0;
+
+  const handleDownloadDoctorReport = useCallback(() => {
+    if (!hasReportData) return;
+    const patientName =
+      profile?.full_name?.trim() ||
+      (typeof user?.user_metadata?.full_name === 'string'
+        ? user.user_metadata.full_name
+        : '') ||
+      user?.email?.split('@')[0] ||
+      'SeizeGuard Member';
+
+    const ok = exportDoctorReportPdf({
+      patientName,
+      logs: seizureLogs,
+      sosEvents,
+      memberNames,
+      circleNames: circleNameMap,
+    });
+    if (ok) {
+      onShowToast?.('Doctor report PDF downloaded');
+    }
+  }, [
+    hasReportData,
+    profile?.full_name,
+    user,
+    seizureLogs,
+    sosEvents,
+    memberNames,
+    circleNameMap,
+    onShowToast,
+  ]);
 
   const hasSavedPush = Boolean(profile?.push_subscription);
   const notificationPermission =
@@ -1160,6 +1212,35 @@ export function GuardTab({
           </span>
         </button>
 
+        {/* Download Doctor Report (PDF) Card */}
+        <div className="sm:col-span-2 rounded-3xl bg-[#FFFDF9] border border-[#DECBB4] p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-[#EFE6D8] border border-[#DECBB4] flex items-center justify-center shrink-0">
+              <FileDown className="w-5 h-5 text-[#8C583A]" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-[#2E211B]">
+                Doctor Summary Report (PDF)
+              </h3>
+              <p className="text-xs text-[#665044]">
+                {hasReportData
+                  ? `${seizureLogs.length || sosEvents.length} loaded events ready for medical review`
+                  : 'No seizure logs recorded yet — log an episode to enable PDF export'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={loadingAlerts || !hasReportData}
+            onClick={handleDownloadDoctorReport}
+            className="py-2.5 px-4 rounded-xl bg-[#8C583A] hover:bg-[#73462C] disabled:opacity-50 disabled:cursor-not-allowed text-[#FFFDF9] text-xs font-bold transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            Download Doctor Report (PDF)
+          </button>
+        </div>
+
         <button
           type="button"
           onClick={() => setFirstAidOpen(true)}
@@ -1241,6 +1322,7 @@ export function GuardTab({
         circles={circles}
         onClose={() => setManualLogOpen(false)}
         onSaved={() => {
+          void loadCirclesAndAlerts();
           onShowToast?.('Seizure logged to history');
         }}
       />
