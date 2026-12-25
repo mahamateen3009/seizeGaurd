@@ -1,9 +1,15 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import type { SeizureLog, SeizureType, SosEvent, TriggerType } from '../types/database';
+import type { SeizureLog, SosEvent } from '../types/database';
+import {
+  classifyLog,
+  formatClinicalEventType,
+  type LogCategory,
+} from './logClassification';
 
 export interface DoctorReportInput {
   patientName: string;
+  circleName?: string;
   logs: SeizureLog[];
   memberNames?: Record<string, string>;
   circleNames?: Record<string, string>;
@@ -58,50 +64,6 @@ function formatDuration(totalSeconds: number | undefined | null): string {
   return `${mins}m ${secs}s`;
 }
 
-function formatEventType(
-  source: SeizureLog['source'],
-  seizureType?: SeizureType | null,
-  notes?: string
-): string {
-  if (source === 'manual_log') {
-    return seizureType ? `Manual Log (${seizureType})` : 'Manual Seizure Log';
-  }
-  if (source === 'manual_sos') {
-    return 'Manual SOS Alert';
-  }
-
-  const lowerNotes = (notes ?? '').toLowerCase();
-  if (lowerNotes.includes('volume_button_mash')) return 'Volume Button Alert';
-  if (lowerNotes.includes('power_button_toggle')) return 'Power Toggle Alert';
-  if (lowerNotes.includes('erratic_touch')) return 'Erratic Touch Alert';
-  if (lowerNotes.includes('rapid_app_switch')) return 'Rapid App-Switch Alert';
-
-  return 'Auto Fall / Motion Alert';
-}
-
-function formatSosTriggerType(
-  triggerType: TriggerType,
-  seizureType?: SeizureType | null
-): string {
-  switch (triggerType) {
-    case 'manual_log':
-      return seizureType ? `Manual Log (${seizureType})` : 'Manual Seizure Log';
-    case 'manual_sos':
-      return 'Manual SOS Alert';
-    case 'erratic_touch':
-      return 'Erratic Touch Alert';
-    case 'rapid_app_switch':
-      return 'Rapid App-Switch Alert';
-    case 'volume_button_mash':
-      return 'Volume Button Alert';
-    case 'power_button_toggle':
-      return 'Power Toggle Alert';
-    case 'auto_fall':
-    default:
-      return 'Auto Fall / Motion Alert';
-  }
-}
-
 function sanitizeNotesText(rawNotes: string | undefined): string {
   if (!rawNotes) return '';
   const trimmed = rawNotes.trim();
@@ -149,7 +111,7 @@ function buildContextNotes(
 interface NormalizedReportRow {
   occurredAtIso: string;
   occurredMs: number;
-  isManual: boolean;
+  category: LogCategory;
   durationSeconds: number;
   eventTypeLabel: string;
   contextNotes: string;
@@ -167,9 +129,9 @@ function normalizeReportRows(input: DoctorReportInput): NormalizedReportRow[] {
         return {
           occurredAtIso: entry.occurred_at,
           occurredMs: Number.isNaN(ms) ? 0 : ms,
-          isManual: entry.source === 'manual_log',
+          category: classifyLog(entry),
           durationSeconds: entry.duration_seconds ?? 0,
-          eventTypeLabel: formatEventType(entry.source, entry.seizure_type, entry.notes),
+          eventTypeLabel: formatClinicalEventType(entry),
           contextNotes: buildContextNotes(
             entry.possible_trigger,
             entry.notes,
@@ -190,9 +152,9 @@ function normalizeReportRows(input: DoctorReportInput): NormalizedReportRow[] {
       return {
         occurredAtIso: ev.created_at,
         occurredMs: Number.isNaN(ms) ? 0 : ms,
-        isManual: ev.trigger_type === 'manual_log',
+        category: classifyLog(ev),
         durationSeconds: ev.duration_seconds ?? 0,
-        eventTypeLabel: formatSosTriggerType(ev.trigger_type, ev.seizure_type),
+        eventTypeLabel: formatClinicalEventType(ev),
         contextNotes: buildContextNotes(
           ev.possible_trigger,
           ev.notes,
@@ -226,8 +188,9 @@ export function exportDoctorReportPdf(input: DoctorReportInput): boolean {
   const contentWidth = pageWidth - marginX * 2;
 
   const totalCount = allRows.length;
-  const manualCount = allRows.filter((r) => r.isManual).length;
-  const sosCount = totalCount - manualCount;
+  const selfLoggedCount = allRows.filter((r) => r.category === 'self_logged').length;
+  const autoDetectedCount = allRows.filter((r) => r.category === 'auto_detected').length;
+  const emergencySosCount = allRows.filter((r) => r.category === 'emergency_sos').length;
   const timedRows = allRows.filter((r) => r.durationSeconds > 0);
   const avgDurationSec =
     timedRows.length > 0
@@ -247,6 +210,7 @@ export function exportDoctorReportPdf(input: DoctorReportInput): boolean {
 
   const generatedAtLabel = formatReadableDateTime(new Date().toISOString());
   const cleanPatientName = input.patientName.trim() || 'SeizeGuard Member';
+  const cleanCircleName = input.circleName?.trim() || '';
 
   // Top Header Bar
   doc.setFillColor(245, 239, 230); // #F5EFE6
@@ -261,10 +225,16 @@ export function exportDoctorReportPdf(input: DoctorReportInput): boolean {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(102, 80, 68); // #665044
-  doc.text(`Patient: ${cleanPatientName}`, marginX + 5, 30);
+  doc.text(
+    cleanCircleName
+      ? `Patient: ${cleanPatientName}   •   Circle: ${cleanCircleName}`
+      : `Patient: ${cleanPatientName}`,
+    marginX + 5,
+    30
+  );
   doc.text(`Date Range: ${dateRangeLabel}`, marginX + 5, 36);
 
-  doc.text(`Report Generated: ${generatedAtLabel}`, pageWidth - marginX - 5, 30, {
+  doc.text(`Report Generated: ${generatedAtLabel}`, pageWidth - marginX - 5, 36, {
     align: 'right',
   });
 
@@ -293,7 +263,7 @@ export function exportDoctorReportPdf(input: DoctorReportInput): boolean {
     summaryY + 12
   );
   doc.text(
-    `SOS / Emergency Events: ${sosCount}   •   Manual Logs: ${manualCount}`,
+    `Self-Logged: ${selfLoggedCount}   •   Auto-Detected: ${autoDetectedCount}   •   Emergency SOS: ${emergencySosCount}`,
     marginX + 5,
     summaryY + 17.5
   );
@@ -376,6 +346,15 @@ export function exportDoctorReportPdf(input: DoctorReportInput): boolean {
     2,
     '0'
   )}-${String(today.getDate()).padStart(2, '0')}`;
-  doc.save(`SeizeGuard-Doctor-Report-${dateStamp}.pdf`);
+  const circleSlug = cleanCircleName
+    ? cleanCircleName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+    : '';
+  const fileName = circleSlug
+    ? `SeizeGuard-Report-${circleSlug}-${dateStamp}.pdf`
+    : `SeizeGuard-Doctor-Report-${dateStamp}.pdf`;
+  doc.save(fileName);
   return true;
 }

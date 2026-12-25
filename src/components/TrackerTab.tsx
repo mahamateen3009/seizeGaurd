@@ -20,14 +20,21 @@ import type {
   CircleMemberPublicProfile,
   SeizureLog,
 } from '../types/database';
+import { resolveCircleReportScope } from '../utils/circleScope';
 import { exportDoctorReportPdf } from '../utils/exportReport';
+import {
+  classifyLog,
+  formatClinicalEventType,
+  getLogBadgeInfo,
+  type LogCategory,
+} from '../utils/logClassification';
 import { ManualSeizureLogModal } from './ManualSeizureLogModal';
 
 interface TrackerTabProps {
   onShowToast?: (message: string) => void;
 }
 
-type FilterMode = 'all' | 'manual_log' | 'alerts';
+type FilterMode = 'all' | LogCategory;
 
 function formatDuration(totalSeconds: number): string {
   if (!totalSeconds || totalSeconds <= 0) return 'Not timed';
@@ -50,35 +57,12 @@ function formatDateTime(iso: string): string {
   });
 }
 
-function getSourceBadge(source: SeizureLog['source']): {
-  label: string;
-  classes: string;
-} {
-  switch (source) {
-    case 'manual_log':
-      return {
-        label: 'Manual Log',
-        classes: 'bg-[#8C583A] text-[#FFFDF9] border-[#73462C]',
-      };
-    case 'manual_sos':
-      return {
-        label: 'Manual SOS',
-        classes: 'bg-red-600 text-white border-red-700',
-      };
-    case 'auto_fall':
-    default:
-      return {
-        label: 'Auto Alert',
-        classes: 'bg-[#EFE6D8] text-[#73462C] border-[#D6C3AC]',
-      };
-  }
-}
-
 export function TrackerTab({ onShowToast }: TrackerTabProps) {
   const { user, profile } = useAuth();
   const [logs, setLogs] = useState<SeizureLog[]>([]);
   const [circles, setCircles] = useState<CareCircle[]>([]);
-  const [memberNames, setMemberNames] = useState<Record<string, string>>({});
+  const [circleMembers, setCircleMembers] = useState<CircleMemberPublicProfile[]>([]);
+  const [selectedCircleId, setSelectedCircleId] = useState<string>('all');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -128,25 +112,24 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
         }
 
         if (!circlesRes.error && circlesRes.data) {
-          setCircles(circlesRes.data as CareCircle[]);
+          const loadedCircles = circlesRes.data as CareCircle[];
+          setCircles(loadedCircles);
+          setSelectedCircleId((prev) => {
+            if (prev === 'all') return 'all';
+            if (loadedCircles.some((c) => c.id === prev)) return prev;
+            return 'all';
+          });
         }
 
-        const namesMap: Record<string, string> = {};
-        for (const member of (dirRes.data ?? []) as CircleMemberPublicProfile[]) {
-          if (member.full_name) {
-            namesMap[member.user_id] = member.full_name;
-          }
+        if (!dirRes.error && dirRes.data) {
+          setCircleMembers(dirRes.data as CircleMemberPublicProfile[]);
         }
-        if (profile?.full_name) {
-          namesMap[user.id] = profile.full_name;
-        }
-        setMemberNames(namesMap);
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [user, profile?.full_name]
+    [user]
   );
 
   useEffect(() => {
@@ -191,6 +174,14 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
     }
   }
 
+  const currentUserName =
+    profile?.full_name?.trim() ||
+    (typeof user?.user_metadata?.full_name === 'string'
+      ? user.user_metadata.full_name
+      : '') ||
+    user?.email?.split('@')[0] ||
+    'SeizeGuard Member';
+
   const circleNameMap = useMemo(() => {
     const map: Record<string, string> = {};
     for (const c of circles) {
@@ -199,11 +190,37 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
     return map;
   }, [circles]);
 
+  const memberNames = useMemo(() => {
+    const namesMap: Record<string, string> = {};
+    for (const member of circleMembers) {
+      if (member.full_name?.trim()) {
+        namesMap[member.user_id] = member.full_name.trim();
+      }
+    }
+    if (user?.id && currentUserName) {
+      namesMap[user.id] = currentUserName;
+    }
+    return namesMap;
+  }, [circleMembers, user?.id, currentUserName]);
+
+  // Circle-scoped logs for tracker stats and history list (non-mutating)
+  const circleScopedLogs = useMemo(() => {
+    if (selectedCircleId === 'all') return logs;
+    return logs.filter((l) => l.circle_id === selectedCircleId);
+  }, [logs, selectedCircleId]);
+
   const stats = useMemo(() => {
-    const total = logs.length;
-    const manualCount = logs.filter((l) => l.source === 'manual_log').length;
-    const alertCount = logs.filter((l) => l.source !== 'manual_log').length;
-    const timed = logs.filter((l) => l.duration_seconds > 0);
+    const total = circleScopedLogs.length;
+    const selfLoggedCount = circleScopedLogs.filter(
+      (l) => classifyLog(l) === 'self_logged'
+    ).length;
+    const autoDetectedCount = circleScopedLogs.filter(
+      (l) => classifyLog(l) === 'auto_detected'
+    ).length;
+    const emergencySosCount = circleScopedLogs.filter(
+      (l) => classifyLog(l) === 'emergency_sos'
+    ).length;
+    const timed = circleScopedLogs.filter((l) => l.duration_seconds > 0);
     const avgSeconds =
       timed.length > 0
         ? Math.round(
@@ -213,42 +230,48 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
 
     return {
       total,
-      manualCount,
-      alertCount,
+      selfLoggedCount,
+      autoDetectedCount,
+      emergencySosCount,
       avgDurationLabel: avgSeconds > 0 ? formatDuration(avgSeconds) : '—',
     };
-  }, [logs]);
+  }, [circleScopedLogs]);
 
   const filteredLogs = useMemo(() => {
-    if (filterMode === 'manual_log') {
-      return logs.filter((l) => l.source === 'manual_log');
-    }
-    if (filterMode === 'alerts') {
-      return logs.filter((l) => l.source !== 'manual_log');
-    }
-    return logs;
-  }, [logs, filterMode]);
+    if (filterMode === 'all') return circleScopedLogs;
+    return circleScopedLogs.filter((l) => classifyLog(l) === filterMode);
+  }, [circleScopedLogs, filterMode]);
+
+  // For PDF export, always scope strictly to a specific circle (or personal logs if no circles exist)
+  const exportCircleId =
+    selectedCircleId !== 'all' ? selectedCircleId : (circles[0]?.id ?? 'personal');
+
+  const exportScope = useMemo(
+    () =>
+      resolveCircleReportScope({
+        selectedCircleId: exportCircleId,
+        circles,
+        circleMembers,
+        logs,
+        currentUserId: user?.id ?? '',
+        currentUserName,
+      }),
+    [exportCircleId, circles, circleMembers, logs, user?.id, currentUserName]
+  );
 
   const handleDownloadDoctorReport = useCallback(() => {
-    if (logs.length === 0) return;
-    const patientName =
-      profile?.full_name?.trim() ||
-      (typeof user?.user_metadata?.full_name === 'string'
-        ? user.user_metadata.full_name
-        : '') ||
-      user?.email?.split('@')[0] ||
-      'SeizeGuard Member';
-
+    if (exportScope.scopedLogs.length === 0) return;
     const ok = exportDoctorReportPdf({
-      patientName,
-      logs,
-      memberNames,
+      patientName: exportScope.patientName,
+      circleName: exportScope.circleName,
+      logs: exportScope.scopedLogs,
+      memberNames: exportScope.memberNames,
       circleNames: circleNameMap,
     });
     if (ok) {
-      showToast('Doctor report PDF downloaded');
+      showToast(`Doctor report PDF downloaded (${exportScope.circleName})`);
     }
-  }, [logs, profile?.full_name, user, memberNames, circleNameMap, showToast]);
+  }, [exportScope, circleNameMap, showToast]);
 
   return (
     <div className="space-y-4 text-[#2E211B]">
@@ -273,7 +296,7 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
             <div>
               <h2 className="text-lg font-bold text-[#2E211B]">Seizure Tracker</h2>
               <p className="text-xs text-[#665044]">
-                Complete timeline of manual entries, SOS alerts &amp; motion events
+                Self-logged episodes, motion-guard alerts &amp; Emergency SOS history
               </p>
             </div>
           </div>
@@ -289,6 +312,46 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
           </button>
         </div>
 
+        {/* Care Circle Selector */}
+        {circles.length > 0 && (
+          <div className="space-y-1.5">
+            <span className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#665044]">
+              <Users className="w-3.5 h-3.5 text-[#8C583A]" />
+              Care Circle Scope
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSelectedCircleId('all')}
+                className={`px-3 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                  selectedCircleId === 'all'
+                    ? 'bg-[#8C583A] border-[#73462C] text-[#FFFDF9]'
+                    : 'bg-[#F5EFE6] border-[#DECBB4] text-[#665044] hover:text-[#2E211B]'
+                }`}
+              >
+                All Circles
+              </button>
+              {circles.map((circle) => {
+                const active = selectedCircleId === circle.id;
+                return (
+                  <button
+                    key={circle.id}
+                    type="button"
+                    onClick={() => setSelectedCircleId(circle.id)}
+                    className={`px-3 py-1 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#8C583A] border-[#73462C] text-[#FFFDF9]'
+                        : 'bg-[#F5EFE6] border-[#DECBB4] text-[#665044] hover:text-[#2E211B]'
+                    }`}
+                  >
+                    {circle.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <button
             type="button"
@@ -301,7 +364,7 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
 
           <button
             type="button"
-            disabled={loading || logs.length === 0}
+            disabled={loading || exportScope.scopedLogs.length === 0}
             onClick={handleDownloadDoctorReport}
             className="w-full py-3.5 px-4 rounded-2xl bg-[#EFE6D8] hover:bg-[#E5D7C3] disabled:opacity-55 disabled:cursor-not-allowed border border-[#D6C3AC] text-[#2E211B] text-sm font-bold transition-all flex items-center justify-center gap-2 cursor-pointer"
           >
@@ -310,9 +373,18 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
           </button>
         </div>
 
-        {!loading && logs.length === 0 && (
+        {!loading && circles.length > 1 && selectedCircleId === 'all' && (
           <p className="text-[11px] text-[#665044] text-center">
-            Record or log at least one seizure episode to generate a printable Doctor Report.
+            PDF export is scoped to <strong>{exportScope.circleName}</strong> (Patient:{' '}
+            <strong>{exportScope.patientName}</strong>). Select another circle above to
+            export its report.
+          </p>
+        )}
+
+        {!loading && exportScope.scopedLogs.length === 0 && (
+          <p className="text-[11px] text-[#665044] text-center">
+            Record or log at least one seizure episode in {exportScope.circleName} to
+            generate a printable Doctor Report.
           </p>
         )}
 
@@ -326,28 +398,32 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
           </div>
           <div className="rounded-2xl bg-[#F5EFE6] border border-[#DECBB4] p-3">
             <p className="text-[10px] font-bold uppercase tracking-wider text-[#665044]">
-              Manual Logs
+              Self-Logged
             </p>
             <p className="text-xl font-extrabold text-[#8C583A] mt-0.5">
-              {stats.manualCount}
+              {stats.selfLoggedCount}
             </p>
           </div>
           <div className="rounded-2xl bg-[#F5EFE6] border border-[#DECBB4] p-3">
             <p className="text-[10px] font-bold uppercase tracking-wider text-[#665044]">
-              SOS &amp; Auto
+              Auto-Detected
             </p>
-            <p className="text-xl font-extrabold text-[#2E211B] mt-0.5">
-              {stats.alertCount}
+            <p className="text-xl font-extrabold text-[#73462C] mt-0.5">
+              {stats.autoDetectedCount}
             </p>
           </div>
           <div className="rounded-2xl bg-[#F5EFE6] border border-[#DECBB4] p-3">
             <p className="text-[10px] font-bold uppercase tracking-wider text-[#665044]">
-              Avg Duration
+              Emergency SOS
             </p>
-            <p className="text-xl font-extrabold text-[#2E211B] mt-0.5">
-              {stats.avgDurationLabel}
+            <p className="text-xl font-extrabold text-red-700 mt-0.5">
+              {stats.emergencySosCount}
             </p>
           </div>
+        </div>
+        <div className="rounded-2xl bg-[#F5EFE6] border border-[#DECBB4] px-3.5 py-2 flex items-center justify-between text-xs">
+          <span className="font-semibold text-[#665044]">Average Timed Duration</span>
+          <span className="font-extrabold text-[#2E211B]">{stats.avgDurationLabel}</span>
         </div>
       </section>
 
@@ -357,12 +433,13 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
           <h3 className="text-xs font-bold uppercase tracking-wider text-[#665044]">
             Seizure History ({filteredLogs.length})
           </h3>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
             {(
               [
                 { key: 'all', label: 'All' },
-                { key: 'manual_log', label: 'Manual Logs' },
-                { key: 'alerts', label: 'SOS & Auto' },
+                { key: 'self_logged', label: 'Self-Logged' },
+                { key: 'auto_detected', label: 'Auto-Detected' },
+                { key: 'emergency_sos', label: 'Emergency SOS' },
               ] as const
             ).map(({ key, label }) => {
               const active = filterMode === key;
@@ -400,16 +477,26 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
             <div className="w-12 h-12 rounded-2xl bg-[#EFE6D8] border border-[#DECBB4] text-[#8C583A] flex items-center justify-center mx-auto">
               <ClipboardPlus className="w-6 h-6" />
             </div>
-            <h4 className="text-base font-bold text-[#2E211B]">No episodes recorded yet</h4>
+            <h4 className="text-base font-bold text-[#2E211B]">
+              {circleScopedLogs.length === 0
+                ? 'No episodes recorded yet'
+                : filterMode === 'self_logged'
+                  ? 'No self-logged episodes yet'
+                  : filterMode === 'auto_detected'
+                    ? 'No auto-detected alerts yet'
+                    : 'No Emergency SOS alerts yet'}
+            </h4>
             <p className="text-xs text-[#665044] max-w-xs mx-auto leading-relaxed">
-              Use &ldquo;+ Log Seizure Manually&rdquo; to record an observed episode when the
-              phone wasn&apos;t nearby, without triggering a live SOS alarm.
+              {circleScopedLogs.length === 0
+                ? 'Use "+ Log Seizure Manually" to record an observed episode when the phone wasn\'t nearby, without triggering a live SOS alarm.'
+                : 'Switch filter tabs above or add a new entry to view matching events.'}
             </p>
           </div>
         ) : (
           <div className="space-y-3">
             {filteredLogs.map((entry) => {
-              const badge = getSourceBadge(entry.source);
+              const badge = getLogBadgeInfo(entry);
+              const eventTitle = formatClinicalEventType(entry);
               const memberName =
                 memberNames[entry.user_id] ??
                 (entry.user_id === user?.id ? 'You' : 'Care Circle Member');
@@ -430,11 +517,9 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
                       >
                         {badge.label}
                       </span>
-                      {entry.seizure_type && (
-                        <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#EFE6D8] text-[#2E211B] border border-[#D6C3AC]">
-                          {entry.seizure_type}
-                        </span>
-                      )}
+                      <span className="text-xs font-bold text-[#2E211B]">
+                        {eventTitle}
+                      </span>
                     </div>
 
                     {isOwn && (

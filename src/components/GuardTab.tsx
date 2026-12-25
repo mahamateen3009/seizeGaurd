@@ -34,6 +34,7 @@ import type {
   SeizureLog,
   SosEvent,
 } from '../types/database';
+import { resolveCircleReportScope } from '../utils/circleScope';
 import { exportDoctorReportPdf } from '../utils/exportReport';
 import { CaregiverAlertsPanel, type EnrichedSosEvent } from './CaregiverAlertsPanel';
 import { FirstAidModal } from './FirstAidModal';
@@ -92,8 +93,10 @@ export function GuardTab({
 
   // Care circles & target selection
   const [circles, setCircles] = useState<CareCircle[]>([]);
+  const [circleMembers, setCircleMembers] = useState<CircleMemberPublicProfile[]>([]);
   const [memberNames, setMemberNames] = useState<Record<string, string>>({});
   const [selectedCircleIds, setSelectedCircleIds] = useState<string[]>([]);
+  const [reportCircleId, setReportCircleId] = useState<string>('');
 
   // Countdown & siren state
   const [countdownState, setCountdownState] = useState<{
@@ -163,9 +166,10 @@ export function GuardTab({
 
       if (!circleErr && circleRows) {
         const nextCircles = circleRows as RawCircleRow[];
+        const dirMembers = (dirRows ?? []) as CircleMemberPublicProfile[];
         const namesMap: Record<string, string> = {};
 
-        for (const member of (dirRows ?? []) as CircleMemberPublicProfile[]) {
+        for (const member of dirMembers) {
           if (member.full_name) {
             namesMap[member.user_id] = member.full_name;
           }
@@ -176,10 +180,16 @@ export function GuardTab({
         }
 
         setCircles(nextCircles);
+        setCircleMembers(dirMembers);
         setMemberNames(namesMap);
         setSelectedCircleIds((prev) =>
           prev.filter((id) => nextCircles.some((c) => c.id === id))
         );
+        setReportCircleId((prev) => {
+          if (prev && nextCircles.some((c) => c.id === prev)) return prev;
+          if (prev === 'personal' && nextCircles.length === 0) return 'personal';
+          return nextCircles[0]?.id ?? 'personal';
+        });
       }
 
       const [{ data: eventRows, error: eventErr }, { data: logRows, error: logErr }] =
@@ -748,38 +758,57 @@ export function GuardTab({
     }));
   }, [sosEvents, circleNameMap, memberNames]);
 
-  const hasReportData = seizureLogs.length > 0 || sosEvents.length > 0;
+  const currentUserName =
+    profile?.full_name?.trim() ||
+    (typeof user?.user_metadata?.full_name === 'string'
+      ? user.user_metadata.full_name
+      : '') ||
+    user?.email?.split('@')[0] ||
+    'SeizeGuard Member';
+
+  const reportScope = useMemo(
+    () =>
+      resolveCircleReportScope({
+        selectedCircleId: reportCircleId,
+        circles,
+        circleMembers,
+        logs: seizureLogs,
+        sosEvents,
+        currentUserId: user?.id ?? '',
+        currentUserName,
+      }),
+    [
+      reportCircleId,
+      circles,
+      circleMembers,
+      seizureLogs,
+      sosEvents,
+      user?.id,
+      currentUserName,
+    ]
+  );
+
+  const reportEventCount =
+    reportScope.scopedLogs.length > 0
+      ? reportScope.scopedLogs.length
+      : reportScope.scopedSosEvents.length;
+  const hasReportData = reportEventCount > 0;
 
   const handleDownloadDoctorReport = useCallback(() => {
     if (!hasReportData) return;
-    const patientName =
-      profile?.full_name?.trim() ||
-      (typeof user?.user_metadata?.full_name === 'string'
-        ? user.user_metadata.full_name
-        : '') ||
-      user?.email?.split('@')[0] ||
-      'SeizeGuard Member';
 
     const ok = exportDoctorReportPdf({
-      patientName,
-      logs: seizureLogs,
-      sosEvents,
-      memberNames,
+      patientName: reportScope.patientName,
+      circleName: reportScope.circleName,
+      logs: reportScope.scopedLogs,
+      sosEvents: reportScope.scopedSosEvents,
+      memberNames: reportScope.memberNames,
       circleNames: circleNameMap,
     });
     if (ok) {
-      onShowToast?.('Doctor report PDF downloaded');
+      onShowToast?.(`Doctor report PDF downloaded (${reportScope.circleName})`);
     }
-  }, [
-    hasReportData,
-    profile?.full_name,
-    user,
-    seizureLogs,
-    sosEvents,
-    memberNames,
-    circleNameMap,
-    onShowToast,
-  ]);
+  }, [hasReportData, reportScope, circleNameMap, onShowToast]);
 
   const hasSavedPush = Boolean(profile?.push_subscription);
   const notificationPermission =
@@ -1213,32 +1242,59 @@ export function GuardTab({
         </button>
 
         {/* Download Doctor Report (PDF) Card */}
-        <div className="sm:col-span-2 rounded-3xl bg-[#FFFDF9] border border-[#DECBB4] p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-[#EFE6D8] border border-[#DECBB4] flex items-center justify-center shrink-0">
-              <FileDown className="w-5 h-5 text-[#8C583A]" />
+        <div className="sm:col-span-2 rounded-3xl bg-[#FFFDF9] border border-[#DECBB4] p-4 shadow-sm space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-[#EFE6D8] border border-[#DECBB4] flex items-center justify-center shrink-0">
+                <FileDown className="w-5 h-5 text-[#8C583A]" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-[#2E211B]">
+                  Doctor Summary Report (PDF)
+                </h3>
+                <p className="text-xs text-[#665044]">
+                  {hasReportData
+                    ? `${reportEventCount} ${reportEventCount === 1 ? 'event' : 'events'} in ${reportScope.circleName} • Patient: ${reportScope.patientName}`
+                    : `No seizure logs in ${reportScope.circleName} yet`}
+                </p>
+              </div>
             </div>
-            <div>
-              <h3 className="text-sm font-bold text-[#2E211B]">
-                Doctor Summary Report (PDF)
-              </h3>
-              <p className="text-xs text-[#665044]">
-                {hasReportData
-                  ? `${seizureLogs.length || sosEvents.length} loaded events ready for medical review`
-                  : 'No seizure logs recorded yet — log an episode to enable PDF export'}
-              </p>
-            </div>
+
+            <button
+              type="button"
+              disabled={loadingAlerts || !hasReportData}
+              onClick={handleDownloadDoctorReport}
+              className="py-2.5 px-4 rounded-xl bg-[#8C583A] hover:bg-[#73462C] disabled:opacity-50 disabled:cursor-not-allowed text-[#FFFDF9] text-xs font-bold transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              Download Doctor Report (PDF)
+            </button>
           </div>
 
-          <button
-            type="button"
-            disabled={loadingAlerts || !hasReportData}
-            onClick={handleDownloadDoctorReport}
-            className="py-2.5 px-4 rounded-xl bg-[#8C583A] hover:bg-[#73462C] disabled:opacity-50 disabled:cursor-not-allowed text-[#FFFDF9] text-xs font-bold transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
-          >
-            <FileDown className="w-3.5 h-3.5" />
-            Download Doctor Report (PDF)
-          </button>
+          {circles.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#EFE6D8]">
+              <span className="text-[11px] font-semibold text-[#665044] mr-1">
+                Circle:
+              </span>
+              {circles.map((circle) => {
+                const active = reportCircleId === circle.id;
+                return (
+                  <button
+                    key={circle.id}
+                    type="button"
+                    onClick={() => setReportCircleId(circle.id)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#8C583A] border-[#73462C] text-[#FFFDF9]'
+                        : 'bg-[#F5EFE6] border-[#DECBB4] text-[#665044] hover:text-[#2E211B]'
+                    }`}
+                  >
+                    {circle.name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <button

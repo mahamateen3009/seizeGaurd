@@ -8,6 +8,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { SosEvent } from '../types/database';
+import { formatClinicalEventType } from '../utils/logClassification';
 
 export interface EnrichedSosEvent extends SosEvent {
   triggeredByName: string;
@@ -40,26 +41,6 @@ function formatRelative(iso: string): string {
   const hr = Math.floor(min / 60);
   if (hr < 24) return `${hr}h ago`;
   return new Date(iso).toLocaleDateString();
-}
-
-function formatTriggerLabel(triggerType: SosEvent['trigger_type']): string {
-  switch (triggerType) {
-    case 'manual_sos':
-      return 'Manual SOS Button';
-    case 'manual_log':
-      return 'Manual Log';
-    case 'erratic_touch':
-      return 'Erratic Screen Tapping';
-    case 'rapid_app_switch':
-      return 'Rapid App Switching';
-    case 'volume_button_mash':
-      return 'Rapid Volume Button Presses';
-    case 'power_button_toggle':
-      return 'Rapid Power Button Toggles';
-    case 'auto_fall':
-    default:
-      return 'Auto Fall / Motion Detection';
-  }
 }
 
 export function CaregiverAlertsPanel({
@@ -152,7 +133,7 @@ export function CaregiverAlertsPanel({
                       </span>
                     </div>
                     <p className="text-xs text-[#665044] mt-0.5">
-                      {formatTriggerLabel(ev.trigger_type)} • {ev.circleName}
+                      {formatClinicalEventType(ev)} • {ev.circleName}
                     </p>
                   </div>
 
@@ -238,7 +219,7 @@ export function CaregiverAlertsPanel({
             >
               <span className="truncate">
                 <strong className="text-[#2E211B]">{ev.triggeredByName}</strong> •{' '}
-                {ev.trigger_type === 'manual_sos' ? 'Manual SOS' : 'Auto Alert'} ({ev.circleName})
+                {formatClinicalEventType(ev)} ({ev.circleName})
               </span>
               <span className="shrink-0 text-[11px]">{formatRelative(ev.created_at)}</span>
             </div>
