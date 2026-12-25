@@ -16,7 +16,6 @@ import {
   Shield,
   ShieldAlert,
   Smartphone,
-  Sparkles,
   Users,
 } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
@@ -1091,8 +1090,8 @@ export function GuardTab({
 
         {motionPermission === 'denied' && (
           <p className="text-xs text-[#73462C] bg-[#EFE6D8] border border-[#D6C3AC] rounded-xl px-3 py-2">
-            Motion sensor access was denied. You can still use SOS, erratic touch detection,
-            or the simulation test below.
+            Motion sensor access was denied. You can still use SOS or erratic touch
+            detection.
           </p>
         )}
 
@@ -1180,30 +1179,6 @@ export function GuardTab({
             </button>
           </div>
         )}
-
-        {/* Manual Simulate Fall / Shake Button */}
-        <button
-          type="button"
-          data-guard-ignore-touch="true"
-          onClick={() => {
-            if (useNativeAndroid) {
-              const cfg = buildNativeConfig();
-              if (cfg) {
-                void SeizeGuardNative.simulateAlert(cfg).catch(() => {
-                  siren.unlock();
-                  startCountdown('simulated', true);
-                });
-                return;
-              }
-            }
-            siren.unlock();
-            startCountdown('simulated', true);
-          }}
-          className="w-full py-3 px-4 rounded-2xl bg-[#EFE6D8] hover:bg-[#E5D7C3] border border-[#D6C3AC] text-[#2E211B] text-xs font-bold transition-colors flex items-center justify-center gap-2 cursor-pointer"
-        >
-          <Sparkles className="w-4 h-4 text-[#8C583A]" />
-          Simulate Fall / Shake (Test 20s Countdown &amp; Siren)
-        </button>
       </section>
 
       {/* 4. Caregiver Live Alerts Panel */}
