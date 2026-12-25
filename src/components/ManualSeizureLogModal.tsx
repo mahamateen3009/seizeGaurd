@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   CalendarClock,
   ClipboardPlus,
@@ -17,6 +17,7 @@ import type { CareCircle, SeizureType } from '../types/database';
 interface ManualSeizureLogModalProps {
   open: boolean;
   circles: CareCircle[];
+  defaultCircleId?: string;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -47,6 +48,7 @@ function toLocalDateTimeInputValue(date: Date): string {
 export function ManualSeizureLogModal({
   open,
   circles,
+  defaultCircleId,
   onClose,
   onSaved,
 }: ManualSeizureLogModalProps) {
@@ -63,18 +65,36 @@ export function ManualSeizureLogModal({
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
+
+    const preferredCircleId =
+      defaultCircleId && circles.some((c) => c.id === defaultCircleId)
+        ? defaultCircleId
+        : (circles[0]?.id ?? '');
+
     setOccurredAtLocal(toLocalDateTimeInputValue(new Date()));
     setSeizureType('Tonic-Clonic');
     setDurationMinutes('1');
     setDurationSeconds('0');
     setSelectedTriggers(['Unknown']);
-    setSelectedCircleId(circles[0]?.id ?? '');
+    setSelectedCircleId(preferredCircleId);
     setNotes('');
     setErrorMessage(null);
-  }, [open, circles]);
+  }, [open, defaultCircleId, circles]);
+
+  useEffect(() => {
+    if (!open || selectedCircleId || circles.length === 0) return;
+    const preferredCircleId =
+      defaultCircleId && circles.some((c) => c.id === defaultCircleId)
+        ? defaultCircleId
+        : circles[0].id;
+    setSelectedCircleId(preferredCircleId);
+  }, [open, selectedCircleId, defaultCircleId, circles]);
 
   if (!open || !user) return null;
 

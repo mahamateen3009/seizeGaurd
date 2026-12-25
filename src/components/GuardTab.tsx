@@ -5,8 +5,6 @@ import {
   Bell,
   BellOff,
   CheckCircle2,
-  ClipboardPlus,
-  FileDown,
   Hand,
   HeartHandshake,
   Loader2,
@@ -30,15 +28,11 @@ import { supabase } from '../lib/supabase';
 import type {
   CareCircle,
   CircleMemberPublicProfile,
-  SeizureLog,
   SosEvent,
 } from '../types/database';
-import { resolveCircleReportScope } from '../utils/circleScope';
-import { exportDoctorReportPdf } from '../utils/exportReport';
 import { CaregiverAlertsPanel, type EnrichedSosEvent } from './CaregiverAlertsPanel';
 import { FirstAidModal } from './FirstAidModal';
 import { GuardCountdownModal, type CountdownReason } from './GuardCountdownModal';
-import { ManualSeizureLogModal } from './ManualSeizureLogModal';
 
 interface GuardTabProps {
   myCoords: Coordinates | null;
@@ -48,7 +42,6 @@ interface GuardTabProps {
   onRefreshGeo: () => void;
   getFreshLocation: () => Promise<Coordinates | null>;
   onNavigateToCircle: () => void;
-  onShowToast?: (message: string) => void;
 }
 
 interface RawCircleRow {
@@ -79,7 +72,6 @@ export function GuardTab({
   onRefreshGeo,
   getFreshLocation,
   onNavigateToCircle,
-  onShowToast,
 }: GuardTabProps) {
   const { user, session, profile, setGuardActive, updatePushSubscription } = useAuth();
   const useNativeAndroid = isNativeAndroidGuardSupported();
@@ -92,10 +84,8 @@ export function GuardTab({
 
   // Care circles & target selection
   const [circles, setCircles] = useState<CareCircle[]>([]);
-  const [circleMembers, setCircleMembers] = useState<CircleMemberPublicProfile[]>([]);
   const [memberNames, setMemberNames] = useState<Record<string, string>>({});
   const [selectedCircleIds, setSelectedCircleIds] = useState<string[]>([]);
-  const [reportCircleId, setReportCircleId] = useState<string>('');
 
   // Countdown & siren state
   const [countdownState, setCountdownState] = useState<{
@@ -115,15 +105,13 @@ export function GuardTab({
     text: string;
   } | null>(null);
 
-  // Caregiver live alerts & logs for Doctor Report export
+  // Caregiver live alerts
   const [sosEvents, setSosEvents] = useState<SosEvent[]>([]);
-  const [seizureLogs, setSeizureLogs] = useState<SeizureLog[]>([]);
   const [loadingAlerts, setLoadingAlerts] = useState(true);
   const [updatingEventId, setUpdatingEventId] = useState<string | null>(null);
 
-  // First-aid, Manual Log & Push notifications
+  // First-aid & Push notifications
   const [firstAidOpen, setFirstAidOpen] = useState(false);
-  const [manualLogOpen, setManualLogOpen] = useState(false);
   const [enablingPush, setEnablingPush] = useState(false);
   const [pushMessage, setPushMessage] = useState<string | null>(null);
 
@@ -179,37 +167,20 @@ export function GuardTab({
         }
 
         setCircles(nextCircles);
-        setCircleMembers(dirMembers);
         setMemberNames(namesMap);
         setSelectedCircleIds((prev) =>
           prev.filter((id) => nextCircles.some((c) => c.id === id))
         );
-        setReportCircleId((prev) => {
-          if (prev && nextCircles.some((c) => c.id === prev)) return prev;
-          if (prev === 'personal' && nextCircles.length === 0) return 'personal';
-          return nextCircles[0]?.id ?? 'personal';
-        });
       }
 
-      const [{ data: eventRows, error: eventErr }, { data: logRows, error: logErr }] =
-        await Promise.all([
-          supabase
-            .from('sos_events')
-            .select('*')
-            .order('created_at', { ascending: false })
-            .limit(40),
-          supabase
-            .from('seizure_logs')
-            .select('*')
-            .order('occurred_at', { ascending: false })
-            .limit(50),
-        ]);
+      const { data: eventRows, error: eventErr } = await supabase
+        .from('sos_events')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(40);
 
       if (!eventErr && eventRows) {
         setSosEvents(eventRows as SosEvent[]);
-      }
-      if (!logErr && logRows) {
-        setSeizureLogs(logRows as SeizureLog[]);
       }
     } finally {
       setLoadingAlerts(false);
@@ -757,58 +728,6 @@ export function GuardTab({
     }));
   }, [sosEvents, circleNameMap, memberNames]);
 
-  const currentUserName =
-    profile?.full_name?.trim() ||
-    (typeof user?.user_metadata?.full_name === 'string'
-      ? user.user_metadata.full_name
-      : '') ||
-    user?.email?.split('@')[0] ||
-    'SeizeGuard Member';
-
-  const reportScope = useMemo(
-    () =>
-      resolveCircleReportScope({
-        selectedCircleId: reportCircleId,
-        circles,
-        circleMembers,
-        logs: seizureLogs,
-        sosEvents,
-        currentUserId: user?.id ?? '',
-        currentUserName,
-      }),
-    [
-      reportCircleId,
-      circles,
-      circleMembers,
-      seizureLogs,
-      sosEvents,
-      user?.id,
-      currentUserName,
-    ]
-  );
-
-  const reportEventCount =
-    reportScope.scopedLogs.length > 0
-      ? reportScope.scopedLogs.length
-      : reportScope.scopedSosEvents.length;
-  const hasReportData = reportEventCount > 0;
-
-  const handleDownloadDoctorReport = useCallback(() => {
-    if (!hasReportData) return;
-
-    const ok = exportDoctorReportPdf({
-      patientName: reportScope.patientName,
-      circleName: reportScope.circleName,
-      logs: reportScope.scopedLogs,
-      sosEvents: reportScope.scopedSosEvents,
-      memberNames: reportScope.memberNames,
-      circleNames: circleNameMap,
-    });
-    if (ok) {
-      onShowToast?.(`Doctor report PDF downloaded (${reportScope.circleName})`);
-    }
-  }, [hasReportData, reportScope, circleNameMap, onShowToast]);
-
   const hasSavedPush = Boolean(profile?.push_subscription);
   const notificationPermission =
     typeof window !== 'undefined' && 'Notification' in window
@@ -919,13 +838,13 @@ export function GuardTab({
           </button>
         </div>
 
-        {/* High-Contrast Emergency SOS Button */}
+        {/* High-Contrast Muted Terracotta Emergency SOS Button */}
         <button
           type="button"
           data-guard-ignore-touch="true"
           disabled={sendingSos}
           onClick={() => void dispatchEmergencyAlert('manual_sos')}
-          className="w-full py-4 px-5 rounded-2xl bg-red-600 hover:bg-red-700 active:scale-[0.99] disabled:opacity-65 text-white shadow-lg shadow-red-600/20 border border-red-700 transition-all flex items-center justify-center gap-3 cursor-pointer"
+          className="w-full py-4 px-5 rounded-2xl bg-[#9E3B33] hover:bg-[#7D2D27] active:bg-[#7D2D27] active:scale-[0.99] disabled:opacity-65 text-[#FDF8F4] shadow-md shadow-[#7D2D27]/20 border border-[#7D2D27] transition-all flex items-center justify-center gap-3 cursor-pointer"
         >
           {sendingSos ? (
             <>
@@ -941,7 +860,7 @@ export function GuardTab({
                 <div className="text-base font-extrabold tracking-wide leading-tight">
                   EMERGENCY SOS — SEND NOW
                 </div>
-                <div className="text-[11px] font-medium text-red-100">
+                <div className="text-[11px] font-medium text-[#F6E4DF]">
                   Immediate alert with GPS • skips 20s countdown
                 </div>
               </div>
@@ -1193,85 +1112,8 @@ export function GuardTab({
         />
       )}
 
-      {/* 5. Quick Manual Seizure Log, First-Aid Guide & Push Notifications */}
+      {/* 5. First-Aid Guide & Push Notifications */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <button
-          type="button"
-          onClick={() => setManualLogOpen(true)}
-          className="sm:col-span-2 rounded-3xl bg-[#EFE6D8] hover:bg-[#E5D7C3] border border-[#D6C3AC] p-4 text-left transition-colors shadow-sm flex items-center justify-between gap-3 cursor-pointer"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-[#8C583A] text-[#FFFDF9] flex items-center justify-center shrink-0">
-              <ClipboardPlus className="w-5 h-5" />
-            </div>
-            <div>
-              <h3 className="text-sm font-bold text-[#2E211B]">+ Log Seizure Manually</h3>
-              <p className="text-xs text-[#665044]">
-                Record an observed episode quietly without triggering SOS or emails
-              </p>
-            </div>
-          </div>
-          <span className="px-3 py-1.5 rounded-xl bg-[#FFFDF9] border border-[#D6C3AC] text-xs font-bold text-[#73462C] shrink-0">
-            Log
-          </span>
-        </button>
-
-        {/* Download Doctor Report (PDF) Card */}
-        <div className="sm:col-span-2 rounded-3xl bg-[#FFFDF9] border border-[#DECBB4] p-4 shadow-sm space-y-3">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-[#EFE6D8] border border-[#DECBB4] flex items-center justify-center shrink-0">
-                <FileDown className="w-5 h-5 text-[#8C583A]" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-[#2E211B]">
-                  Doctor Summary Report (PDF)
-                </h3>
-                <p className="text-xs text-[#665044]">
-                  {hasReportData
-                    ? `${reportEventCount} ${reportEventCount === 1 ? 'event' : 'events'} in ${reportScope.circleName} • Patient: ${reportScope.patientName}`
-                    : `No seizure logs in ${reportScope.circleName} yet`}
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              disabled={loadingAlerts || !hasReportData}
-              onClick={handleDownloadDoctorReport}
-              className="py-2.5 px-4 rounded-xl bg-[#8C583A] hover:bg-[#73462C] disabled:opacity-50 disabled:cursor-not-allowed text-[#FFFDF9] text-xs font-bold transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
-            >
-              <FileDown className="w-3.5 h-3.5" />
-              Download Doctor Report (PDF)
-            </button>
-          </div>
-
-          {circles.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#EFE6D8]">
-              <span className="text-[11px] font-semibold text-[#665044] mr-1">
-                Circle:
-              </span>
-              {circles.map((circle) => {
-                const active = reportCircleId === circle.id;
-                return (
-                  <button
-                    key={circle.id}
-                    type="button"
-                    onClick={() => setReportCircleId(circle.id)}
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[#8C583A] border-[#73462C] text-[#FFFDF9]'
-                        : 'bg-[#F5EFE6] border-[#DECBB4] text-[#665044] hover:text-[#2E211B]'
-                    }`}
-                  >
-                    {circle.name}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-
         <button
           type="button"
           onClick={() => setFirstAidOpen(true)}
@@ -1346,17 +1188,6 @@ export function GuardTab({
 
       {/* Seizure First-Aid Guide Drawer / Modal */}
       <FirstAidModal open={firstAidOpen} onClose={() => setFirstAidOpen(false)} />
-
-      {/* Manual Seizure Log Modal */}
-      <ManualSeizureLogModal
-        open={manualLogOpen}
-        circles={circles}
-        onClose={() => setManualLogOpen(false)}
-        onSaved={() => {
-          void loadCirclesAndAlerts();
-          onShowToast?.('Seizure logged to history');
-        }}
-      />
     </div>
   );
 }

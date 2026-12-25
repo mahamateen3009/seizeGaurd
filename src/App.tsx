@@ -126,7 +126,6 @@ function SeizeGuardShell() {
             onRefreshGeo={requestRefresh}
             getFreshLocation={getFreshLocation}
             onNavigateToCircle={() => setActiveTab('circle')}
-            onShowToast={showToast}
           />
         )}
 

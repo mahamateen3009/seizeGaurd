@@ -373,6 +373,10 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
           </button>
         </div>
 
+        <p className="text-xs text-[#665044] text-center">
+          Record an observed episode quietly without triggering SOS or emails.
+        </p>
+
         {!loading && circles.length > 1 && selectedCircleId === 'all' && (
           <p className="text-[11px] text-[#665044] text-center">
             PDF export is scoped to <strong>{exportScope.circleName}</strong> (Patient:{' '}
@@ -503,6 +507,20 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
               const circleName = entry.circle_id
                 ? circleNameMap[entry.circle_id] ?? 'Care Circle'
                 : 'Personal Log';
+              const entryCircleScope = entry.circle_id
+                ? resolveCircleReportScope({
+                    selectedCircleId: entry.circle_id,
+                    circles,
+                    circleMembers,
+                    logs,
+                    currentUserId: user?.id ?? '',
+                    currentUserName,
+                  })
+                : null;
+              const circlePatientName = entryCircleScope?.patientName ?? '';
+              const showSeparatePatient =
+                Boolean(circlePatientName) &&
+                circlePatientName.toLowerCase() !== memberName.toLowerCase();
               const isOwn = entry.user_id === user?.id;
 
               return (
@@ -556,8 +574,9 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#665044]">
                     <span className="inline-flex items-center gap-1">
                       <Users className="w-3 h-3 text-[#8C583A]" />
-                      {memberName}
-                      {entry.user_id === user?.id ? ' (You)' : ''} • {circleName}
+                      {showSeparatePatient
+                        ? `Patient: ${circlePatientName} • Logged by ${memberName}${isOwn ? ' (You)' : ''} • ${circleName}`
+                        : `${memberName}${isOwn ? ' (You)' : ''} • ${circleName}`}
                     </span>
                     {entry.possible_trigger && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F5EFE6] border border-[#DECBB4] text-[#73462C] font-semibold">
@@ -582,6 +601,7 @@ export function TrackerTab({ onShowToast }: TrackerTabProps) {
       <ManualSeizureLogModal
         open={modalOpen}
         circles={circles}
+        defaultCircleId={selectedCircleId !== 'all' ? selectedCircleId : undefined}
         onClose={() => setModalOpen(false)}
         onSaved={() => {
           void fetchTrackerData(false);
